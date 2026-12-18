@@ -1,0 +1,128 @@
+LOCAL TC PC PKI POC (.NET 10)
+
+Purpose
+  The BMS Home Page API TEST menu sends simulated requests through the existing
+  ServiceWrapper and PC approval flow. Seven business endpoint paths accept only
+  authenticated, approved requests carrying requestData[0].pocTest=true.
+  They return accepted=true, simulation=true, endpoint and operation. Each test
+  prints API_TEST <operation> SUCCESS to the TC transaction log. No worker or
+  medical records are created by these simulations.
+  Generates a separate RSA key and certificate for each allowed counter, verifies the exact proof format
+  used by BMS PcPkiClient, and enforces 60-second single-use approvals on mock login
+  and echo APIs. No calls are forwarded to real TC. Other business APIs return 404.
+  Models, services and console startup are separate. SQLite is provided by Microsoft.Data.Sqlite.
+
+Build and self-test (no certificate installation, no real credentials or TC calls)
+  dotnet build tc-console/tc-console.csproj
+  dotnet run --project tc-console/tc-console.csproj --no-build -- --self-test
+
+Start manually
+  1. Prepare a trusted localhost HTTPS development certificate:
+       dotnet dev-certs https --trust
+     Review/approve the Windows trust prompt yourself. The POC never disables TLS
+     validation or installs a root automatically. This TLS certificate is different
+     from the PC signing certificate delivered below.
+  2. Edit tc-console/appsettings.json: set Poc:MedicalCenterId and Poc:MachineId to
+     the BMS local MEDICAL_CENTER_ID and COUNTER_ID. Default POC user is "poc".
+     Alternatively set Poc__MedicalCenterId and Poc__MachineId environment values.
+     For multiple PCs under this MC, set "MachineIds": ["COUNTER-A", "COUNTER-B"]
+     in the Poc section. The list takes precedence over MachineId.
+  3. Run:
+       dotnet run --project tc-console/tc-console.csproj
+     On the first start, enter a test-only activation code, operator login password
+     and a separate MC_REPRESENTATIVE enrollment-admin password when prompted.
+     TC saves the enrollment code and existing BMS-compatible password hashes in
+     a Windows DPAPI-protected file beside the SQLite database:
+       pc-registrations.db.accounts.dpapi
+     Subsequent starts load these settings automatically under the same Windows
+     account, including when launching from Visual Studio or a Release folder.
+     Existing memory-only account settings must be entered once on this build.
+     Use the same test values to keep existing BMS login credentials.
+     Do not use production account credentials. The console hides typed secrets.
+     The console creates and prints the local SQLite database path. Its default
+     Windows location is %LOCALAPPDATA%\FWCMS\TcPcPkiPoc\pc-registrations.db.
+     To use another file set Poc:DatabasePath or Poc__DatabasePath. Relative
+     paths are resolved from the folder containing the TC executable.
+  4. In another PowerShell terminal:
+       powershell -NoProfile -ExecutionPolicy Bypass -File tc-console/Request-PcKey.ps1 -MedicalCenterId 351 -MachineId "YOUR_BMS_COUNTER_ID"
+     Enter the same activation code. PFX, public CER, password file and thumbprint
+     metadata are saved under a new user TEMP directory, never printed as secrets.
+     The script now also asks for the enrollment-admin password. Default admin
+     username is "poc-admin"; override with -UserName if configured differently.
+     The enrollment code alone is insufficient to request a private key.
+
+Accounts and authorization
+  - Transaction logs use category TcConsole.Transactions at Information level.
+    Successful sign-ins, enrollment, PC verification and data echo are printed
+    with a request ID. Failed enrollment is printed at Warning level.
+    Each request also prints START and END with the HTTP status. Passwords,
+    enrollment codes, private-key packages and approval tokens are excluded.
+  - "poc": MC_OPERATOR for the normal mock BMS login; cannot request PC keys.
+  - "poc-admin": MC_REPRESENTATIVE account scoped to this MC. Use it to authorize
+    enrollment on a new PC or sign in normally on an enrolled PC to see the PC PKI menu.
+  - TC checks the credentials and resolves the role server-side. Adding a userRoles
+    or isAdmin field to a request does not grant permission. Operator/missing/wrong
+    credentials receive HTTP 403 and no PFX is generated or returned.
+  - MC/PC allowlist and activation-code checks still apply to the authorized admin.
+  - Both accounts can sign in before PC enrollment. BMS checks PC registration
+    when Home opens. A representative uses the PC PKI Registration tile to enroll.
+
+Endpoints (HTTPS https://localhost:7443)
+  GET  /poc/health
+  POST /tc/services/sec/generatePcKeys
+       { "userName":"poc-admin", "password":"BASE64_MD5_OF_ADMIN_PASSWORD",
+         "medicalCenterId":351, "machineId":"...", "activationCode":"..." }
+       Returns PFX with private key, its password, public certificate and thumbprint.
+       Response must not be logged. Registration is restricted to the configured
+       MC and an allowed counter ID, and requires an activation code. An authorized
+       replacement issues a new key for that counter and invalidates its old approvals.
+       Credentials follow the existing BMS hash wire format for POC compatibility;
+       production must use TC's actual account/role authorization service.
+  POST /tc/services/sec/verifyPc
+       { "algorithm":"RSA-SHA256-PKCS1", "proof":"BASE64_UTF8_JSON", "signature":"BASE64" }
+       Proof fields match BMS PcIdentityProof. keyId is Base64(SHA256(DER certificate)).
+       Reply: approved, requestNonce, approvalToken, expiresAtUnixSeconds, message.
+  POST /tc/services/auth/authorize
+       Existing BMS login JSON; password is Base64(MD5(UTF8(test password))).
+       Requires X-PC-Approval and X-PC-Request-Nonce HTTP headers.
+       Returns a BMS-shaped response with the authenticated account's role.
+  POST /tc/services/auth/pocAccountSignIn
+       Authenticates the account and validates MC/counter scope for Home Page
+       access. Protected requests still require a PC approval.
+  POST /tc/services/sec/authorizePcEnrollment
+       Checks the representative credentials, MC and counter before BMS opens the
+       registration form. Returns HTTP 204 on success. Key issuance still requires
+       the enrollment code and repeats the representative check.
+  POST /poc/echo
+       Same requestHeader medicalCenterId/counterId identity requirements and approval.
+
+BMS UI enrollment
+  - With PC_PKI_ENABLED=TRUE, sign in with either account. If the PC needs
+    registration, Home displays a notice. A representative opens PC PKI
+    Registration to authenticate and enter the enrollment code. BMS installs
+    the key, saves the metadata and checks the PC again from Home.
+  - Each PC uses its own database and a distinct COUNTER_ID. Select replacement
+    in BMS if a key was issued for that counter and needs to be reissued.
+
+Manual enrollment fallback
+  - Import the delivered PFX into Local Computer -> Personal (requires appropriate
+    Windows privileges); use the password file from the same TEMP folder.
+  - Grant only the required BMS/service accounts private-key access. Use the actual
+    imported PC certificate thumbprint in PC_CERTIFICATE_THUMBPRINT.
+  - BMS uses PC_PKI_POC_URL to select the localhost HTTPS origin while the switch
+    is enabled. It uses the certificate thumbprint from the local database.
+  - Register first, then login with user "poc" and the test password entered at startup.
+
+Restart and local storage
+  SQLite retains each PC's MC ID, counter ID, key ID and public certificate. BMS
+  can reuse its installed certificate after restart. An enrollment originally
+  created by the old memory-only build must be issued once on the SQLite build.
+  Used nonces are retained during the replay protection window. Approval tokens
+  are held in memory, so each PC requests a fresh token after restart. Login
+  password hashes and the enrollment code are persisted in the DPAPI account file.
+  A corrupt file or an MC/username mismatch stops startup with an error, preserving
+  the existing saved configuration. To perform intentional account setup again,
+  close TC and move the .accounts.dpapi file to a backup location, then restart.
+  This repeats account setup while leaving PC registrations in SQLite.
+  The BMS signing private key stays in its Windows certificate store after delivery.
+  Business APIs beyond mock login and echo remain outside this local POC.

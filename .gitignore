@@ -1,0 +1,6 @@
+# Visual Studio workspace files
+.vs/
+
+# Local working backups
+.poc-backup-*/
+.poc-admin-backup-*/

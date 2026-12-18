@@ -1,0 +1,12 @@
+bin/
+obj/
+.local/
+*.pfx
+*.p12
+*password*.txt
+
+*.accounts.dpapi
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

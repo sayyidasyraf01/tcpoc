@@ -1,0 +1,12 @@
+{
+  "profiles": {
+    "tc-console": {
+      "commandName": "Project",
+      "launchBrowser": true,
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "applicationUrl": "https://localhost:60021;http://localhost:60022"
+    }
+  }
+}
